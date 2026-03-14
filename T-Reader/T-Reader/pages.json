@@ -1,0 +1,24 @@
+{
+  "pages": [
+    {
+      "path": "pages/bookshelf/index",
+      "style": {
+        "navigationStyle": "custom",
+        "backgroundColor": "#f6ecd4"
+      }
+    },
+    {
+      "path": "pages/reader/index",
+      "style": {
+        "navigationStyle": "custom",
+        "disableScroll": true,
+        "backgroundColor": "#f4e4bc"
+      }
+    }
+  ],
+  "globalStyle": {
+    "backgroundColor": "#f6ecd4",
+    "navigationBarTextStyle": "black",
+    "navigationBarTitleText": "T-Reader"
+  }
+}
