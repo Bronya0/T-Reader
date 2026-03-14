@@ -18,6 +18,7 @@ export interface Book {
   title: string
   content: string
   chapters: Chapter[]
+  isArchived: boolean
   wordCount: number
   createdAt: number
   updatedAt: number

@@ -96,6 +96,30 @@ export function useReader() {
     library.updateReading(book.id, nextChapterIndex, 0)
   }
 
+  function nextChapter() {
+    const book = activeBook.value
+    if (!book) {
+      return false
+    }
+
+    const nextChapterIndex = getNextChapterIndex(
+      book.chapters.length,
+      activeChapterIndex.value,
+      library.preferences.value.randomMode,
+    )
+
+    if (!library.preferences.value.randomMode && nextChapterIndex === activeChapterIndex.value) {
+      uni.showToast({
+        title: '已经是最后一章',
+        icon: 'none',
+      })
+      return false
+    }
+
+    library.updateReading(book.id, nextChapterIndex, 0)
+    return true
+  }
+
   function toggleTheme() {
     const nextTheme = library.preferences.value.theme === 'paper' ? 'night' : 'paper'
     library.setTheme(nextTheme)
@@ -116,6 +140,7 @@ export function useReader() {
     selectChapter,
     prevPage,
     nextPage,
+    nextChapter,
     toggleTheme,
     toggleRandomMode: library.toggleRandomMode,
   }

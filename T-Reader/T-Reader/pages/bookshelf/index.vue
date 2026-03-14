@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import BookShelfCard from '../../components/bookshelf/BookShelfCard.vue'
 import ImportPanel from '../../components/bookshelf/ImportPanel.vue'
 import { useLibrary } from '../../composables/useLibrary'
@@ -8,6 +8,7 @@ import { useReader } from '../../composables/useReader'
 const library = useLibrary()
 const reader = useReader()
 const showImport = ref(false)
+const visibleBooks = computed(() => library.books.value)
 
 function handleImportText(title: string, content: string) {
   const result = library.importBookFromText(title, content)
@@ -26,6 +27,11 @@ function handleImportSample() {
 function openBook(bookId: string) {
   library.openBook(bookId)
   reader.openBookReader()
+}
+
+function archiveBook(bookId: string) {
+  library.archiveBook(bookId)
+  uni.showToast({ title: '已从书架下架', icon: 'none' })
 }
 
 function updatePattern(pattern: string) {
@@ -57,16 +63,17 @@ function updatePattern(pattern: string) {
 
     <!-- 书架网格 -->
     <scroll-view scroll-y class="shelf-scroll">
-      <view v-if="library.books.value.length === 0" class="empty-hint">
+      <view v-if="visibleBooks.length === 0" class="empty-hint">
         <text class="empty-icon">📚</text>
         <text class="empty-text">书架是空的，点击"+ 导入"添加第一本书</text>
       </view>
       <view v-else class="shelf-grid">
         <BookShelfCard
-          v-for="book in library.books.value"
+          v-for="book in visibleBooks"
           :key="book.id"
           :book="book"
           @open="openBook"
+          @archive="archiveBook"
         />
       </view>
     </scroll-view>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, getCurrentInstance, nextTick, onMounted, ref, watch } from 'vue'
+import ReaderBottomBar from '../../components/reader/ReaderBottomBar.vue'
 import ReaderCatalogPanel from '../../components/reader/ReaderCatalogPanel.vue'
 import { useReader } from '../../composables/useReader'
 
@@ -7,22 +8,74 @@ const reader = useReader()
 const catalogVisible = ref(false)
 const menuVisible = ref(false)
 const scrollTop = ref(0)
+const scrollIntoViewTarget = ref('')
+const autoAdvancing = ref(false)
+const appendingNextChapter = ref(false)
+const displayedChapterIndexes = ref<number[]>([])
+const readerViewportHeight = ref(0)
+const chapterMetrics = ref<Array<{ chapterIndex: number; title: string; start: number; end: number }>>([])
+const currentChapterLabel = ref('')
+const chapterProgressValue = ref(0)
+const overallProgressValue = ref(0)
+const instance = getCurrentInstance()
 
 const themeClass = computed(() => `theme-${reader.preferences.value.theme}`)
-const chapterText = computed(() => reader.activeChapter.value?.content ?? '当前没有内容。')
 const chapterBadge = computed(() => {
   const idx = reader.activeChapterIndex.value
   const total = reader.chapterCount.value
   return total > 0 ? `${idx + 1} / ${total}` : ''
 })
+const displayedChapters = computed(() => {
+  const chapters = reader.activeBook.value?.chapters ?? []
+
+  return displayedChapterIndexes.value
+    .map((chapterIndex, order) => {
+      const chapter = chapters[chapterIndex]
+      if (!chapter) {
+        return null
+      }
+
+      return {
+        chapter,
+        key: `${chapter.id}-${order}`,
+        anchorId: `chapter-section-${order}`,
+        chapterIndex,
+      }
+    })
+    .filter(
+      (item): item is { chapter: NonNullable<typeof reader.activeChapter.value>; key: string; anchorId: string; chapterIndex: number } => Boolean(item),
+    )
+})
 
 watch(
   () => reader.activeChapterIndex.value,
-  () => {
+  async (nextIndex) => {
+    if (appendingNextChapter.value) {
+      displayedChapterIndexes.value = [...displayedChapterIndexes.value, nextIndex]
+      appendingNextChapter.value = false
+      autoAdvancing.value = false
+      return
+    }
+
+    displayedChapterIndexes.value = [nextIndex]
     scrollTop.value = 0
+    scrollIntoViewTarget.value = 'chapter-top'
     menuVisible.value = false
+    autoAdvancing.value = false
+    await nextTick()
+    scrollIntoViewTarget.value = ''
   },
+  { immediate: true },
 )
+
+function toggleMenu() {
+  menuVisible.value = !menuVisible.value
+}
+
+function handleScroll(event: { detail?: { scrollTop?: number } }) {
+  scrollTop.value = event.detail?.scrollTop ?? 0
+  updateProgress(scrollTop.value)
+}
 
 function selectChapter(chapterIndex: number) {
   reader.selectChapter(chapterIndex)
@@ -36,24 +89,118 @@ function prevChapter() {
 }
 
 function nextChapter() {
-  const idx = reader.activeChapterIndex.value
-  if (idx < reader.chapterCount.value - 1) reader.selectChapter(idx + 1)
+  reader.nextChapter()
   menuVisible.value = false
+}
+
+function handleScrollToLower() {
+  if (autoAdvancing.value) {
+    return
+  }
+
+  autoAdvancing.value = true
+  appendingNextChapter.value = true
+  const moved = reader.nextChapter()
+
+  if (!moved) {
+    autoAdvancing.value = false
+    appendingNextChapter.value = false
+  }
+}
+
+onMounted(async () => {
+  await nextTick()
+  measureReaderLayout()
+})
+
+watch(displayedChapters, async () => {
+  await nextTick()
+  measureReaderLayout()
+})
+
+function measureReaderLayout() {
+  const query = uni.createSelectorQuery().in(instance?.proxy)
+
+  query.select('.reader-scroll').boundingClientRect()
+  query.selectAll('.chapter-section').boundingClientRect()
+  query.exec((result) => {
+    const container = result?.[0] as { top?: number; height?: number } | undefined
+    const sections = (result?.[1] as Array<{ top?: number; height?: number }> | undefined) ?? []
+
+    readerViewportHeight.value = container?.height ?? 0
+    chapterMetrics.value = sections.map((section, index) => {
+      const displayedChapter = displayedChapters.value[index]
+      const start = (section.top ?? 0) - (container?.top ?? 0) + scrollTop.value
+      const height = section.height ?? 0
+
+      return {
+        chapterIndex: displayedChapter?.chapterIndex ?? 0,
+        title: displayedChapter?.chapter.title ?? '',
+        start,
+        end: start + height,
+      }
+    })
+
+    updateProgress(scrollTop.value)
+  })
+}
+
+function updateProgress(currentScrollTop: number) {
+  const metrics = chapterMetrics.value
+  const totalChapters = Math.max(reader.chapterCount.value, 1)
+
+  if (metrics.length === 0) {
+    currentChapterLabel.value = reader.activeChapter.value?.title ?? ''
+    chapterProgressValue.value = 0
+    overallProgressValue.value = 0
+    return
+  }
+
+  const focusOffset = currentScrollTop + Math.max(readerViewportHeight.value * 0.35, 1)
+  const metric = metrics.find((item) => focusOffset < item.end) ?? metrics[metrics.length - 1]
+  const chapterHeight = Math.max(metric.end - metric.start, 1)
+  const chapterPercent = clamp(((focusOffset - metric.start) / chapterHeight) * 100, 0, 100)
+
+  currentChapterLabel.value = metric.title
+  chapterProgressValue.value = Number(chapterPercent.toFixed(1))
+  overallProgressValue.value = Number((((metric.chapterIndex + chapterPercent / 100) / totalChapters) * 100).toFixed(1))
+}
+
+function clamp(value: number, min: number, max: number) {
+  return Math.min(Math.max(value, min), max)
 }
 </script>
 
 <template>
-  <view :class="['reader-page', themeClass]" @tap="menuVisible = !menuVisible">
+  <view :class="['reader-page', themeClass]">
     <!-- 章节徽章（右上角） -->
     <view class="chapter-badge">
       <text class="badge-text">{{ chapterBadge }}</text>
     </view>
 
     <!-- 滚动阅读区 -->
-    <scroll-view scroll-y :scroll-top="scrollTop" class="reader-scroll" @tap.stop>
+    <scroll-view
+      scroll-y
+      :scroll-top="scrollTop"
+      :scroll-into-view="scrollIntoViewTarget"
+      class="reader-scroll"
+      :lower-threshold="80"
+      @tap="toggleMenu"
+      @scroll="handleScroll"
+      @scrolltolower="handleScrollToLower"
+    >
       <view :class="['chapter-inner', themeClass]">
-        <text class="chapter-title">{{ reader.activeChapter.value?.title ?? '请选择书籍' }}</text>
-        <text class="chapter-text">{{ chapterText }}</text>
+        <view id="chapter-top" class="scroll-anchor"></view>
+        <view v-if="displayedChapters.length > 0">
+          <view :id="section.anchorId" v-for="section in displayedChapters" :key="section.key" class="chapter-section">
+            <text class="chapter-title">{{ section.chapter.title }}</text>
+            <text class="chapter-text">{{ section.chapter.content }}</text>
+          </view>
+        </view>
+        <view v-else class="chapter-empty">
+          <text class="chapter-title">请选择书籍</text>
+          <text class="chapter-text">当前没有内容。</text>
+        </view>
       </view>
     </scroll-view>
 
@@ -78,6 +225,10 @@ function nextChapter() {
             <text class="menu-icon">{{ reader.preferences.value.theme === 'paper' ? '🌙' : '☀️' }}</text>
             <text class="menu-label">{{ reader.preferences.value.theme === 'paper' ? '夜间' : '白天' }}</text>
           </button>
+          <button class="menu-btn" @tap="reader.toggleRandomMode()">
+            <text class="menu-icon">R</text>
+            <text class="menu-label">{{ reader.preferences.value.randomMode ? '随机开' : '随机关' }}</text>
+          </button>
           <button class="menu-btn" @tap="uni.navigateBack()">
             <text class="menu-icon">←</text>
             <text class="menu-label">返回</text>
@@ -92,6 +243,13 @@ function nextChapter() {
       :active-chapter-index="reader.activeChapterIndex.value"
       @close="catalogVisible = false"
       @select="selectChapter"
+    />
+
+    <ReaderBottomBar
+      :chapter-label="currentChapterLabel || (reader.activeChapter.value?.title ?? '')"
+      :chapter-progress="chapterProgressValue"
+      :overall-progress="overallProgressValue"
+      class="reader-bottom-bar"
     />
   </view>
 </template>
@@ -138,10 +296,29 @@ function nextChapter() {
   height: 0;
 }
 
+.reader-bottom-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 15;
+  padding-bottom: 0;
+  background: rgba(255, 248, 238, 0.78);
+  backdrop-filter: blur(16px);
+}
+
+.theme-night .reader-bottom-bar {
+  background: rgba(17, 19, 23, 0.82);
+}
+
 /* 白底 bug 修复：chapter-inner 继承主题背景色 */
 .chapter-inner {
   min-height: 100%;
   padding: 80rpx 48rpx 160rpx;
+}
+
+.scroll-anchor {
+  height: 0;
 }
 
 .theme-paper.chapter-inner {
@@ -169,6 +346,20 @@ function nextChapter() {
   font-size: 31rpx;
   line-height: 2;
   white-space: pre-wrap;
+}
+
+.chapter-section + .chapter-section {
+  margin-top: 72rpx;
+  padding-top: 48rpx;
+  border-top: 2rpx solid rgba(80, 50, 20, 0.12);
+}
+
+.theme-night .chapter-section + .chapter-section {
+  border-top-color: rgba(255, 255, 255, 0.08);
+}
+
+.chapter-empty {
+  min-height: 100%;
 }
 
 /* 浮层菜单 */
@@ -205,11 +396,12 @@ function nextChapter() {
 
 .menu-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 12rpx;
 }
 
 .menu-btn {
-  flex: 1;
+  flex: 1 1 calc(33.333% - 8rpx);
   display: flex;
   flex-direction: column;
   align-items: center;

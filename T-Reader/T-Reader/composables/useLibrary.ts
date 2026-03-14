@@ -43,7 +43,8 @@ type ImportResult =
 export function useLibrary() {
   ensureInitialized()
 
-  const books = computed(() => state.books)
+  const books = computed(() => state.books.filter((book) => !book.isArchived))
+  const archivedBooks = computed(() => state.books.filter((book) => book.isArchived))
   const activeBook = computed(() => state.books.find((item) => item.id === state.activeBookId) ?? null)
   const preferences = computed(() => state.preferences)
 
@@ -55,7 +56,7 @@ export function useLibrary() {
     const stored = uni.getStorageSync(STORAGE_KEY) as Partial<LibraryState> | ''
 
     if (stored && typeof stored === 'object') {
-      state.books = Array.isArray(stored.books) ? stored.books : []
+      state.books = Array.isArray(stored.books) ? stored.books.map(normalizeBook) : []
       state.activeBookId = typeof stored.activeBookId === 'string' ? stored.activeBookId : null
       state.preferences = {
         ...defaultPreferences,
@@ -65,6 +66,10 @@ export function useLibrary() {
 
     if (state.books.length === 0) {
       addSampleBook()
+    }
+
+    if (state.activeBookId && !state.books.some((book) => book.id === state.activeBookId)) {
+      state.activeBookId = state.books.find((book) => !book.isArchived)?.id ?? null
     }
 
     state.initialized = true
@@ -100,7 +105,44 @@ export function useLibrary() {
   }
 
   function openBook(bookId: string) {
+    const book = state.books.find((item) => item.id === bookId)
+    if (!book || book.isArchived) {
+      return
+    }
+
     state.activeBookId = bookId
+    persistState()
+  }
+
+  function archiveBook(bookId: string) {
+    const book = state.books.find((item) => item.id === bookId)
+    if (!book || book.isArchived) {
+      return
+    }
+
+    book.isArchived = true
+    book.updatedAt = Date.now()
+
+    if (state.activeBookId === bookId) {
+      state.activeBookId = state.books.find((item) => !item.isArchived && item.id !== bookId)?.id ?? null
+    }
+
+    persistState()
+  }
+
+  function restoreBook(bookId: string) {
+    const book = state.books.find((item) => item.id === bookId)
+    if (!book || !book.isArchived) {
+      return
+    }
+
+    book.isArchived = false
+    book.updatedAt = Date.now()
+
+    if (!state.activeBookId) {
+      state.activeBookId = book.id
+    }
+
     persistState()
   }
 
@@ -134,10 +176,13 @@ export function useLibrary() {
 
   return {
     books,
+    archivedBooks,
     activeBook,
     preferences,
     importBookFromText,
     openBook,
+    archiveBook,
+    restoreBook,
     updateReading,
     setTheme,
     toggleRandomMode,
@@ -154,6 +199,7 @@ function buildBook(title: string, content: string): Book {
     title,
     content,
     chapters,
+    isArchived: false,
     wordCount: content.replace(/\s+/g, '').length,
     createdAt: timestamp,
     updatedAt: timestamp,
@@ -172,11 +218,19 @@ function rebuildBook(book: Book, pattern: string): Book {
   return {
     ...book,
     chapters,
+    isArchived: Boolean(book.isArchived),
     updatedAt: Date.now(),
     progress: {
       chapterIndex: Math.max(nextChapterIndex, 0),
       pageIndex: 0,
     },
+  }
+}
+
+function normalizeBook(book: Book): Book {
+  return {
+    ...book,
+    isArchived: Boolean(book.isArchived),
   }
 }
 
