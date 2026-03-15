@@ -1,6 +1,6 @@
 import { computed, reactive } from 'vue'
 import type { Book, Chapter, LibraryState, ReaderPreferences } from '../types/reader'
-import { defaultChapterPattern, parseChapters } from '../utils/chapter'
+import { buildChapterPatternRegExp, defaultChapterPattern, normalizeText, parseChapters } from '../utils/chapter'
 
 const STORAGE_KEY = 't-reader-library-v1'
 
@@ -9,13 +9,14 @@ const defaultPreferences: ReaderPreferences = {
   randomMode: false,
   chapterPattern: defaultChapterPattern,
   pageSize: 760,
+  fontSize: 31,
 }
 
 const state = reactive<LibraryState>({
   initialized: false,
   books: [],
   activeBookId: null,
-  preferences: defaultPreferences,
+  preferences: { ...defaultPreferences },
 })
 
 const sampleText = `第一章 初见夜风
@@ -40,6 +41,10 @@ type ImportResult =
   | { ok: true; book: Book }
   | { ok: false; message: string }
 
+type PatternUpdateResult =
+  | { ok: true; message: string }
+  | { ok: false; message: string }
+
 export function useLibrary() {
   ensureInitialized()
 
@@ -56,12 +61,12 @@ export function useLibrary() {
     const stored = uni.getStorageSync(STORAGE_KEY) as Partial<LibraryState> | ''
 
     if (stored && typeof stored === 'object') {
-      state.books = Array.isArray(stored.books) ? stored.books.map(normalizeBook) : []
+      const storedPreferences = normalizePreferences(stored.preferences)
+      state.preferences = storedPreferences
+      state.books = Array.isArray(stored.books)
+        ? stored.books.map((book) => normalizeBook(book, storedPreferences.chapterPattern))
+        : []
       state.activeBookId = typeof stored.activeBookId === 'string' ? stored.activeBookId : null
-      state.preferences = {
-        ...defaultPreferences,
-        ...(stored.preferences ?? {}),
-      }
     }
 
     if (state.books.length === 0) {
@@ -152,8 +157,8 @@ export function useLibrary() {
       return
     }
 
-    book.progress.chapterIndex = chapterIndex
-    book.progress.pageIndex = pageIndex
+    book.progress.chapterIndex = clamp(chapterIndex, 0, Math.max(book.chapters.length - 1, 0))
+    book.progress.pageIndex = Math.max(0, pageIndex)
     book.lastReadAt = Date.now()
     persistState()
   }
@@ -168,10 +173,113 @@ export function useLibrary() {
     persistState()
   }
 
-  function updateChapterPattern(pattern: string) {
-    state.preferences.chapterPattern = pattern.trim() || defaultChapterPattern
+  function setFontSize(size: number) {
+    state.preferences.fontSize = Math.min(44, Math.max(24, size))
+    persistState()
+  }
+
+  function updateBookContent(bookId: string, newContent: string) {
+    const book = state.books.find((item) => item.id === bookId)
+    if (!book) {
+      return
+    }
+
+    const cleanContent = newContent.trim()
+    if (!cleanContent) {
+      uni.showToast({ title: '文件内容为空', icon: 'none' })
+      return
+    }
+
+    const newChapters = parseChapters(cleanContent, state.preferences.chapterPattern)
+    const safeChapterIndex = Math.min(book.progress.chapterIndex, Math.max(0, newChapters.length - 1))
+
+    book.content = cleanContent
+    book.chapters = newChapters
+    book.wordCount = cleanContent.replace(/\s+/g, '').length
+    book.updatedAt = Date.now()
+    book.progress = { chapterIndex: safeChapterIndex, pageIndex: 0 }
+
+    persistState()
+  }
+
+  function appendBookContent(bookId: string, additionalContent: string) {
+    const book = state.books.find((item) => item.id === bookId)
+    if (!book) {
+      return
+    }
+
+    const separator = book.content.endsWith('\n') ? '\n' : '\n\n'
+    const merged = book.content + separator + additionalContent.trim()
+    const newChapters = parseChapters(merged, state.preferences.chapterPattern)
+
+    book.content = merged
+    book.chapters = newChapters
+    book.wordCount = merged.replace(/\s+/g, '').length
+    book.updatedAt = Date.now()
+
+    persistState()
+  }
+
+  function deleteChapter(bookId: string, chapterIndex: number) {
+    const book = state.books.find((item) => item.id === bookId)
+    if (!book) {
+      return
+    }
+    if (book.chapters.length <= 1) {
+      uni.showToast({ title: '至少保留一章', icon: 'none' })
+      return
+    }
+
+    const chapterPattern = buildChapterPatternRegExp(state.preferences.chapterPattern)
+    const remaining = book.chapters.filter((_, i) => i !== chapterIndex)
+    const newContent = remaining
+      .map((ch) => {
+        // If the chapter title matches the pattern it was a proper heading; prepend it back.
+        // The preamble chapter (title=="开始" or similar non-matching title) is included as-is.
+        const titleLine = chapterPattern.test(ch.title) ? ch.title + '\n' : ''
+        return titleLine + ch.content
+      })
+      .join('\n\n')
+
+    const newChapters = parseChapters(newContent, state.preferences.chapterPattern)
+
+    let newChapterIndex = book.progress.chapterIndex
+    if (chapterIndex < book.progress.chapterIndex) {
+      newChapterIndex = Math.max(0, book.progress.chapterIndex - 1)
+    } else if (chapterIndex === book.progress.chapterIndex) {
+      newChapterIndex = Math.min(chapterIndex, Math.max(0, newChapters.length - 1))
+    }
+    newChapterIndex = clamp(newChapterIndex, 0, Math.max(newChapters.length - 1, 0))
+
+    book.content = newContent
+    book.chapters = newChapters
+    book.wordCount = newContent.replace(/\s+/g, '').length
+    book.updatedAt = Date.now()
+    book.progress = { chapterIndex: newChapterIndex, pageIndex: 0 }
+
+    persistState()
+  }
+
+  function updateChapterPattern(pattern: string): PatternUpdateResult {
+    const normalizedPattern = pattern.trim() || defaultChapterPattern
+
+    try {
+      buildChapterPatternRegExp(normalizedPattern)
+    } catch (_) {
+      return {
+        ok: false,
+        message: '目录规则无效，请检查正则表达式',
+      }
+    }
+
+    state.preferences.chapterPattern = normalizedPattern
     state.books = state.books.map((book) => rebuildBook(book, state.preferences.chapterPattern))
     persistState()
+
+    return {
+      ok: true,
+      message: '规则已更新',
+    }
   }
 
   return {
@@ -185,22 +293,27 @@ export function useLibrary() {
     restoreBook,
     updateReading,
     setTheme,
+    setFontSize,
+    updateBookContent,
+    appendBookContent,
+    deleteChapter,
     toggleRandomMode,
     updateChapterPattern,
   }
 }
 
 function buildBook(title: string, content: string): Book {
-  const chapters = parseChapters(content, state.preferences.chapterPattern)
+  const normalizedContent = normalizeText(content)
+  const chapters = parseChapters(normalizedContent, state.preferences.chapterPattern)
   const timestamp = Date.now()
 
   return {
     id: `book-${timestamp}-${Math.random().toString(36).slice(2, 8)}`,
     title,
-    content,
+    content: normalizedContent,
     chapters,
     isArchived: false,
-    wordCount: content.replace(/\s+/g, '').length,
+    wordCount: normalizedContent.replace(/\s+/g, '').length,
     createdAt: timestamp,
     updatedAt: timestamp,
     lastReadAt: timestamp,
@@ -213,7 +326,7 @@ function buildBook(title: string, content: string): Book {
 
 function rebuildBook(book: Book, pattern: string): Book {
   const chapters: Chapter[] = parseChapters(book.content, pattern)
-  const nextChapterIndex = Math.min(book.progress.chapterIndex, chapters.length - 1)
+  const progress = normalizeProgress(book.progress, chapters.length)
 
   return {
     ...book,
@@ -221,22 +334,82 @@ function rebuildBook(book: Book, pattern: string): Book {
     isArchived: Boolean(book.isArchived),
     updatedAt: Date.now(),
     progress: {
-      chapterIndex: Math.max(nextChapterIndex, 0),
+      chapterIndex: progress.chapterIndex,
       pageIndex: 0,
     },
   }
 }
 
-function normalizeBook(book: Book): Book {
+function normalizeBook(book: Book, pattern: string): Book {
+  const normalizedContent = normalizeText(book.content)
+  const sourceChapters = Array.isArray(book.chapters) && book.chapters.length > 0
+    ? book.chapters
+    : parseChapters(normalizedContent, pattern)
+  const chapters = sourceChapters.map((ch) => {
+    const existing = (ch as Chapter & { content?: string }).content
+    return {
+      ...ch,
+      content:
+        existing != null
+          ? existing
+          : normalizedContent.slice(ch.startOffset, ch.endOffset).trim() || ch.title,
+    }
+  })
   return {
     ...book,
+    content: normalizedContent,
+    chapters,
     isArchived: Boolean(book.isArchived),
+    progress: normalizeProgress(book.progress, chapters.length),
   }
 }
 
+function normalizePreferences(preferences?: Partial<ReaderPreferences>) {
+  const nextPattern = preferences?.chapterPattern?.trim() || defaultChapterPattern
+  const normalizedPreferences = {
+    ...defaultPreferences,
+    ...(preferences ?? {}),
+  }
+
+  try {
+    buildChapterPatternRegExp(nextPattern)
+  } catch (_) {
+    return {
+      ...normalizedPreferences,
+      chapterPattern: defaultChapterPattern,
+    }
+  }
+
+  return {
+    ...normalizedPreferences,
+    chapterPattern: nextPattern,
+  }
+}
+
+function normalizeProgress(progress: Book['progress'] | undefined, chapterCount: number) {
+  const safeChapterCount = Math.max(chapterCount, 1)
+  const rawChapterIndex = typeof progress?.chapterIndex === 'number' ? progress.chapterIndex : 0
+  const rawPageIndex = typeof progress?.pageIndex === 'number' ? progress.pageIndex : 0
+
+  return {
+    chapterIndex: clamp(rawChapterIndex, 0, safeChapterCount - 1),
+    pageIndex: Math.max(0, rawPageIndex),
+  }
+}
+
+function clamp(value: number, min: number, max: number) {
+  return Math.min(Math.max(value, min), max)
+}
+
 function persistState() {
+  // Strip chapter.content from stored data to halve the storage footprint.
+  // Content is derived from book.content + startOffset/endOffset on next load (in normalizeBook).
+  const booksToStore = state.books.map((book) => ({
+    ...book,
+    chapters: book.chapters.map(({ content: _c, ...rest }) => rest),
+  }))
   uni.setStorageSync(STORAGE_KEY, {
-    books: state.books,
+    books: booksToStore,
     activeBookId: state.activeBookId,
     preferences: state.preferences,
   })

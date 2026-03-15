@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, getCurrentInstance, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, getCurrentInstance, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import ReaderBottomBar from '../../components/reader/ReaderBottomBar.vue'
 import ReaderCatalogPanel from '../../components/reader/ReaderCatalogPanel.vue'
 import { useReader } from '../../composables/useReader'
@@ -12,12 +12,18 @@ const scrollIntoViewTarget = ref('')
 const autoAdvancing = ref(false)
 const appendingNextChapter = ref(false)
 const displayedChapterIndexes = ref<number[]>([])
+const preloadedNextChapterIndex = ref<number | null>(null)
+const progressOnlyUpdate = ref(false)
 const readerViewportHeight = ref(0)
 const chapterMetrics = ref<Array<{ chapterIndex: number; title: string; start: number; end: number }>>([])
 const currentChapterLabel = ref('')
 const chapterProgressValue = ref(0)
 const overallProgressValue = ref(0)
 const instance = getCurrentInstance()
+let _active = true
+onUnmounted(() => {
+  _active = false
+})
 
 const themeClass = computed(() => `theme-${reader.preferences.value.theme}`)
 const chapterBadge = computed(() => {
@@ -50,13 +56,21 @@ const displayedChapters = computed(() => {
 watch(
   () => reader.activeChapterIndex.value,
   async (nextIndex) => {
+    if (progressOnlyUpdate.value) {
+      progressOnlyUpdate.value = false
+      autoAdvancing.value = false
+      return
+    }
+
     if (appendingNextChapter.value) {
+      trimOldChaptersIfNeeded()
       displayedChapterIndexes.value = [...displayedChapterIndexes.value, nextIndex]
       appendingNextChapter.value = false
       autoAdvancing.value = false
       return
     }
 
+    preloadedNextChapterIndex.value = null
     displayedChapterIndexes.value = [nextIndex]
     scrollTop.value = 0
     scrollIntoViewTarget.value = 'chapter-top'
@@ -75,11 +89,18 @@ function toggleMenu() {
 function handleScroll(event: { detail?: { scrollTop?: number } }) {
   scrollTop.value = event.detail?.scrollTop ?? 0
   updateProgress(scrollTop.value)
+  maybePreloadNext(scrollTop.value)
 }
 
 function selectChapter(chapterIndex: number) {
   reader.selectChapter(chapterIndex)
   catalogVisible.value = false
+}
+
+function handleDeleteChapter(chapterIndex: number) {
+  const bookId = reader.activeBook.value?.id
+  if (!bookId) return
+  reader.deleteChapter(bookId, chapterIndex)
 }
 
 function prevChapter() {
@@ -93,12 +114,25 @@ function nextChapter() {
   menuVisible.value = false
 }
 
+function goBack() {
+  menuVisible.value = false
+  uni.navigateBack()
+}
+
 function handleScrollToLower() {
   if (autoAdvancing.value) {
     return
   }
 
   autoAdvancing.value = true
+
+  if (preloadedNextChapterIndex.value !== null) {
+    progressOnlyUpdate.value = true
+    reader.selectChapter(preloadedNextChapterIndex.value)
+    preloadedNextChapterIndex.value = null
+    return
+  }
+
   appendingNextChapter.value = true
   const moved = reader.nextChapter()
 
@@ -106,6 +140,60 @@ function handleScrollToLower() {
     autoAdvancing.value = false
     appendingNextChapter.value = false
   }
+}
+
+function maybePreloadNext(currentScrollTop: number): void {
+  if (autoAdvancing.value || preloadedNextChapterIndex.value !== null) {
+    return
+  }
+
+  const metrics = chapterMetrics.value
+  if (metrics.length === 0 || readerViewportHeight.value === 0) {
+    return
+  }
+
+  const lastMetric = metrics[metrics.length - 1]
+  const lastChapterHeight = Math.max(lastMetric.end - lastMetric.start, 1)
+  const scrolledIntoLast = Math.max(0, currentScrollTop + readerViewportHeight.value - lastMetric.start)
+  const lastFraction = scrolledIntoLast / lastChapterHeight
+
+  if (lastFraction < 0.65) {
+    return
+  }
+
+  const book = reader.activeBook.value
+  if (!book) {
+    return
+  }
+
+  const total = book.chapters.length
+  const lastDisplayedIdx =
+    displayedChapterIndexes.value[displayedChapterIndexes.value.length - 1] ?? reader.activeChapterIndex.value
+
+  let nextIdx: number
+  if (reader.preferences.value.randomMode) {
+    let r = lastDisplayedIdx
+    let attempts = 0
+    while (r === lastDisplayedIdx && total > 1 && attempts < 20) {
+      r = Math.floor(Math.random() * total)
+      attempts++
+    }
+    nextIdx = r
+  } else {
+    nextIdx = lastDisplayedIdx + 1
+    if (nextIdx >= total) {
+      return
+    }
+  }
+
+  // If we still ended up with the same index (1-chapter book, or exhausted random attempts), bail out
+  if (nextIdx === lastDisplayedIdx) {
+    return
+  }
+
+  trimOldChaptersIfNeeded()
+  preloadedNextChapterIndex.value = nextIdx
+  displayedChapterIndexes.value = [...displayedChapterIndexes.value, nextIdx]
 }
 
 onMounted(async () => {
@@ -118,12 +206,32 @@ watch(displayedChapters, async () => {
   measureReaderLayout()
 })
 
+// Reset reader when chapters are structurally changed (delete / append)
+watch(
+  () => reader.activeBook.value?.chapters.length,
+  (newLen, oldLen) => {
+    if (newLen === undefined || newLen === oldLen) return
+    progressOnlyUpdate.value = false
+    appendingNextChapter.value = false
+    preloadedNextChapterIndex.value = null
+    const currentIdx = reader.activeChapterIndex.value
+    // activeChapterIndex watcher may have already reset the display; skip if already correct
+    if (displayedChapterIndexes.value.length === 1 && displayedChapterIndexes.value[0] === currentIdx) return
+    displayedChapterIndexes.value = [currentIdx]
+    scrollTop.value = 0
+    autoAdvancing.value = false
+  },
+)
+
 function measureReaderLayout() {
   const query = uni.createSelectorQuery().in(instance?.proxy)
 
   query.select('.reader-scroll').boundingClientRect()
   query.selectAll('.chapter-section').boundingClientRect()
   query.exec((result) => {
+    if (!_active) {
+      return
+    }
     const container = result?.[0] as { top?: number; height?: number } | undefined
     const sections = (result?.[1] as Array<{ top?: number; height?: number }> | undefined) ?? []
 
@@ -169,6 +277,27 @@ function updateProgress(currentScrollTop: number) {
 function clamp(value: number, min: number, max: number) {
   return Math.min(Math.max(value, min), max)
 }
+
+// Sliding window: keep at most this many chapters rendered simultaneously
+const MAX_DISPLAYED_CHAPTERS = 5
+
+/**
+ * When the displayed chapter count reaches the cap, remove the oldest chapter from the top
+ * and adjust scrollTop to compensate, so the viewport stays visually stable.
+ */
+function trimOldChaptersIfNeeded() {
+  if (displayedChapterIndexes.value.length < MAX_DISPLAYED_CHAPTERS) {
+    return
+  }
+  const metrics = chapterMetrics.value
+  if (metrics.length < 2) {
+    return
+  }
+  // Distance from start of chapter[0] to start of chapter[1] = height of chapter[0] + separator spacing
+  const trimOffset = metrics[1].start - metrics[0].start
+  displayedChapterIndexes.value = displayedChapterIndexes.value.slice(1)
+  scrollTop.value = Math.max(0, scrollTop.value - trimOffset)
+}
 </script>
 
 <template>
@@ -184,7 +313,7 @@ function clamp(value: number, min: number, max: number) {
       :scroll-top="scrollTop"
       :scroll-into-view="scrollIntoViewTarget"
       class="reader-scroll"
-      :lower-threshold="80"
+      :lower-threshold="400"
       @tap="toggleMenu"
       @scroll="handleScroll"
       @scrolltolower="handleScrollToLower"
@@ -194,7 +323,7 @@ function clamp(value: number, min: number, max: number) {
         <view v-if="displayedChapters.length > 0">
           <view :id="section.anchorId" v-for="section in displayedChapters" :key="section.key" class="chapter-section">
             <text class="chapter-title">{{ section.chapter.title }}</text>
-            <text class="chapter-text">{{ section.chapter.content }}</text>
+            <text class="chapter-text" :style="{ fontSize: reader.preferences.value.fontSize + 'rpx' }">{{ section.chapter.content }}</text>
           </view>
         </view>
         <view v-else class="chapter-empty">
@@ -229,10 +358,31 @@ function clamp(value: number, min: number, max: number) {
             <text class="menu-icon">R</text>
             <text class="menu-label">{{ reader.preferences.value.randomMode ? '随机开' : '随机关' }}</text>
           </button>
-          <button class="menu-btn" @tap="uni.navigateBack()">
+          <button class="menu-btn" @tap="goBack">
             <text class="menu-icon">←</text>
             <text class="menu-label">返回</text>
           </button>
+        </view>
+
+        <view class="font-row">
+          <text class="font-row-label">字号</text>
+          <view class="font-controls">
+            <button
+              class="font-ctrl-btn"
+              :disabled="reader.preferences.value.fontSize <= 24"
+              @tap="reader.setFontSize(reader.preferences.value.fontSize - 2)"
+            >
+              <text class="font-a font-a-small">A</text>
+            </button>
+            <text class="font-current">{{ reader.preferences.value.fontSize }}</text>
+            <button
+              class="font-ctrl-btn"
+              :disabled="reader.preferences.value.fontSize >= 44"
+              @tap="reader.setFontSize(reader.preferences.value.fontSize + 2)"
+            >
+              <text class="font-a font-a-large">A</text>
+            </button>
+          </view>
         </view>
       </view>
     </view>
@@ -241,8 +391,10 @@ function clamp(value: number, min: number, max: number) {
       :visible="catalogVisible"
       :chapters="reader.activeBook.value?.chapters ?? []"
       :active-chapter-index="reader.activeChapterIndex.value"
+      :theme="reader.preferences.value.theme"
       @close="catalogVisible = false"
       @select="selectChapter"
+      @delete="handleDeleteChapter"
     />
 
     <ReaderBottomBar
@@ -343,7 +495,6 @@ function clamp(value: number, min: number, max: number) {
 }
 
 .chapter-text {
-  font-size: 31rpx;
   line-height: 2;
   white-space: pre-wrap;
 }
@@ -360,6 +511,70 @@ function clamp(value: number, min: number, max: number) {
 
 .chapter-empty {
   min-height: 100%;
+}
+
+/* 字号控制行 */
+.font-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 24rpx;
+  margin-top: 16rpx;
+  border-top: 1rpx solid rgba(0, 0, 0, 0.06);
+}
+
+.theme-night .font-row {
+  border-top-color: rgba(255, 255, 255, 0.07);
+}
+
+.font-row-label {
+  font-size: 26rpx;
+  opacity: 0.55;
+  letter-spacing: 8rpx;
+}
+
+.font-controls {
+  display: flex;
+  align-items: center;
+  gap: 28rpx;
+}
+
+.font-ctrl-btn {
+  width: 72rpx;
+  height: 72rpx;
+  border-radius: 999rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.06);
+}
+
+.theme-night .font-ctrl-btn {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.font-ctrl-btn[disabled] {
+  opacity: 0.3;
+}
+
+.font-a {
+  font-weight: 800;
+  line-height: 1;
+}
+
+.font-a-small {
+  font-size: 22rpx;
+}
+
+.font-a-large {
+  font-size: 36rpx;
+}
+
+.font-current {
+  font-size: 28rpx;
+  font-weight: 700;
+  min-width: 64rpx;
+  text-align: center;
 }
 
 /* 浮层菜单 */

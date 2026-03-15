@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import BookAppendPanel from '../../components/bookshelf/BookAppendPanel.vue'
 import BookShelfCard from '../../components/bookshelf/BookShelfCard.vue'
 import ImportPanel from '../../components/bookshelf/ImportPanel.vue'
 import { useLibrary } from '../../composables/useLibrary'
 import { useReader } from '../../composables/useReader'
+import { AndroidFilePickerError, pickAndroidTextFile } from '../../utils/androidFile'
 
 const library = useLibrary()
 const reader = useReader()
@@ -34,9 +36,57 @@ function archiveBook(bookId: string) {
   uni.showToast({ title: '已从书架下架', icon: 'none' })
 }
 
+const pendingUpdateBookId = ref<string | null>(null)
+const appendingBook = ref<{ id: string; title: string } | null>(null)
+
+function handleAddChapter(bookId: string) {
+  const book = library.books.value.find((b) => b.id === bookId)
+  if (!book) return
+  appendingBook.value = { id: bookId, title: book.title }
+}
+
+function handleAppendContent(content: string) {
+  if (!appendingBook.value) return
+  library.appendBookContent(appendingBook.value.id, content)
+  appendingBook.value = null
+  uni.showToast({ title: '章节已追加', icon: 'success' })
+}
+
+async function handleUpdateBook(bookId: string) {
+  // #ifdef APP-PLUS
+  pendingUpdateBookId.value = bookId
+
+  uni.showToast({ title: '读取中...', icon: 'loading', duration: 10000, mask: true })
+
+  try {
+    const result = await pickAndroidTextFile(9528)
+    uni.hideToast()
+
+    if (pendingUpdateBookId.value) {
+      library.updateBookContent(pendingUpdateBookId.value, result.content)
+      uni.showToast({ title: '书籍内容已更新', icon: 'success' })
+    }
+  } catch (error: any) {
+    uni.hideToast()
+
+    if (error instanceof AndroidFilePickerError && error.code === 'cancelled') {
+      pendingUpdateBookId.value = null
+      return
+    }
+
+    uni.showToast({ title: `更新失败: ${error?.message ?? '未知错误'}`, icon: 'none', duration: 3000 })
+  } finally {
+    pendingUpdateBookId.value = null
+  }
+  // #endif
+  // #ifndef APP-PLUS
+  uni.showToast({ title: '仅支持 Android App', icon: 'none' })
+  // #endif
+}
+
 function updatePattern(pattern: string) {
-  library.updateChapterPattern(pattern)
-  uni.showToast({ title: '规则已更新', icon: 'none' })
+  const result = library.updateChapterPattern(pattern)
+  uni.showToast({ title: result.message, icon: result.ok ? 'success' : 'none' })
 }
 </script>
 
@@ -67,16 +117,25 @@ function updatePattern(pattern: string) {
         <text class="empty-icon">📚</text>
         <text class="empty-text">书架是空的，点击"+ 导入"添加第一本书</text>
       </view>
-      <view v-else class="shelf-grid">
+      <view v-else class="shelf-list">
         <BookShelfCard
           v-for="book in visibleBooks"
           :key="book.id"
           :book="book"
           @open="openBook"
           @archive="archiveBook"
+          @update="handleUpdateBook"
+          @add-chapter="handleAddChapter"
         />
       </view>
     </scroll-view>
+
+    <BookAppendPanel
+      :visible="appendingBook !== null"
+      :book-title="appendingBook?.title ?? ''"
+      @close="appendingBook = null"
+      @append="handleAppendContent"
+    />
   </view>
 </template>
 
@@ -85,7 +144,7 @@ function updatePattern(pattern: string) {
   display: flex;
   flex-direction: column;
   height: 100vh;
-  background: linear-gradient(180deg, #f8f0de 0%, #f1dfb7 100%);
+  background: #1a1c22;
 }
 
 /* 顶栏 */
@@ -100,7 +159,7 @@ function updatePattern(pattern: string) {
 .app-name {
   font-size: 48rpx;
   font-weight: 800;
-  color: #3a2810;
+  color: #e8eaf0;
   letter-spacing: 2rpx;
 }
 
@@ -125,8 +184,8 @@ function updatePattern(pattern: string) {
 }
 
 .btn-ghost {
-  background: rgba(0, 0, 0, 0.06);
-  color: #3a2810;
+  background: rgba(255, 255, 255, 0.09);
+  color: rgba(240, 240, 248, 0.75);
 }
 
 /* 导入面板 */
@@ -138,13 +197,12 @@ function updatePattern(pattern: string) {
 /* 书架 */
 .shelf-scroll {
   flex: 1;
-  padding: 8rpx 24rpx 40rpx;
+  height: 0;
 }
 
-.shelf-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 20rpx;
+.shelf-list {
+  display: flex;
+  flex-direction: column;
 }
 
 /* 空状态 */
@@ -162,7 +220,7 @@ function updatePattern(pattern: string) {
 
 .empty-text {
   font-size: 28rpx;
-  color: rgba(58, 40, 16, 0.5);
+  color: rgba(255, 255, 255, 0.35);
   text-align: center;
   line-height: 1.6;
 }

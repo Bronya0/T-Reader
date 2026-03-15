@@ -4,9 +4,13 @@ const DEFAULT_PATTERN = String.raw`^(?:第[0-9零一二三四五六七八九十�
 
 export const defaultChapterPattern = DEFAULT_PATTERN
 
+export function buildChapterPatternRegExp(pattern: string) {
+  return new RegExp(pattern)
+}
+
 export function parseChapters(content: string, pattern: string = DEFAULT_PATTERN): Chapter[] {
   const normalized = normalizeText(content)
-  const lineRegex = new RegExp(pattern)
+  const lineRegex = buildChapterPatternRegExp(pattern)
   const lines = normalized.split('\n')
   const lineOffsets = buildLineOffsets(lines)
   const headingIndexes: Array<{ index: number; title: string }> = []
@@ -122,7 +126,7 @@ export function calcChapterProgress(pageIndex: number, pageCount: number) {
   return Number((clamp(pageIndex / (pageCount - 1), 0, 1) * 100).toFixed(1))
 }
 
-function normalizeText(content: string) {
+export function normalizeText(content: string) {
   return content.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim()
 }
 

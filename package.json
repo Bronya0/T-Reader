@@ -7,8 +7,12 @@
   },
   "dependencies": {},
   "devDependencies": {
+    "@dcloudio/vite-plugin-uni": "3.0.0-4070620250821001",
     "@dcloudio/types": "3.4.29",
+    "@types/node": "^22.13.14",
     "typescript": "^5.7.3",
+    "vite": "^5.2.8",
+    "vue": "^3.4.21",
     "vue-tsc": "^2.2.0"
   }
 }

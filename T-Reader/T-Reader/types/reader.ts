@@ -31,6 +31,7 @@ export interface ReaderPreferences {
   randomMode: boolean
   chapterPattern: string
   pageSize: number
+  fontSize: number
 }
 
 export interface LibraryState {

@@ -9,13 +9,15 @@
     "resolveJsonModule": true,
     "isolatedModules": true,
     "esModuleInterop": true,
+    "skipLibCheck": true,
     "lib": ["ES2020", "DOM"],
-    "types": ["@dcloudio/types"]
+    "types": ["@dcloudio/types", "node"]
   },
   "include": [
-    "src/**/*.ts",
-    "src/**/*.d.ts",
-    "src/**/*.vue",
+    "T-Reader/**/*.ts",
+    "T-Reader/**/*.d.ts",
+    "T-Reader/**/*.vue",
+    "T-Reader/**/*.js",
     "vite.config.ts"
   ]
 }

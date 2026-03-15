@@ -41,6 +41,8 @@ export function useReader() {
 
     uni.navigateTo({
       url: '/pages/reader/index',
+      animationType: 'slide-in-right',
+      animationDuration: 200,
     })
   }
 
@@ -143,6 +145,8 @@ export function useReader() {
     nextChapter,
     toggleTheme,
     toggleRandomMode: library.toggleRandomMode,
+    setFontSize: library.setFontSize,
+    deleteChapter: library.deleteChapter,
   }
 }
 

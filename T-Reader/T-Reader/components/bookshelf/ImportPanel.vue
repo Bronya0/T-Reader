@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
+import { AndroidFilePickerError, pickAndroidTextFile } from '../../utils/androidFile'
 
 const emit = defineEmits<{
   importText: [title: string, content: string]
@@ -25,65 +26,26 @@ function submitPattern() {
   emit('updatePattern', pattern.value)
 }
 
-function pickAndImport() {
+async function pickAndImport() {
   // #ifdef APP-PLUS
-  const main = plus.android.runtimeMainActivity()
-  const Intent = plus.android.importClass('android.content.Intent')
+  importing.value = true
+  uni.showToast({ title: '读取中...', icon: 'loading', duration: 10000, mask: true })
 
-  // 注册 Activity 结果回调，接收文件选择结果
-  main.onActivityResult = function (requestCode: number, resultCode: number, data: any) {
-    if (requestCode !== 9527 || resultCode !== -1 || !data) return // -1 = Activity.RESULT_OK
-    const uri = data.getData()
-    if (!uri) return
+  try {
+    const result = await pickAndroidTextFile(9527)
+    uni.hideToast()
+    emit('importText', result.title, result.content)
+  } catch (error: any) {
+    uni.hideToast()
 
-    // 用 ContentResolver.query + OpenableColumns.DISPLAY_NAME 获取真实文件名
-    let bookTitle = 'novel'
-    try {
-      const resolver2 = plus.android.invoke(main, 'getContentResolver')
-      const cursor = plus.android.invoke(resolver2, 'query', uri, null, null, null, null)
-      if (cursor) {
-        plus.android.invoke(cursor, 'moveToFirst')
-        const colIdx: number = plus.android.invoke(cursor, 'getColumnIndex', 'display_name')
-        if (colIdx >= 0) {
-          const displayName: string = plus.android.invoke(cursor, 'getString', colIdx)
-          if (displayName) bookTitle = displayName.replace(/\.[^.]+$/, '')
-        }
-        plus.android.invoke(cursor, 'close')
-      }
-    } catch (_) {
-      // 提取文件名失败，使用默认名
+    if (error instanceof AndroidFilePickerError && error.code === 'cancelled') {
+      return
     }
 
-    importing.value = true
-    uni.showToast({ title: '读取中...', icon: 'loading', duration: 10000, mask: true })
-
-    try {
-      // plus.android bridge 要求用 invoke 显式调用 Java 方法
-      const resolver = plus.android.invoke(main, 'getContentResolver')
-      const inputStream = plus.android.invoke(resolver, 'openInputStream', uri)
-      const Scanner = plus.android.importClass('java.util.Scanner')
-      const scanner = new Scanner(inputStream, 'UTF-8')
-      plus.android.invoke(scanner, 'useDelimiter', '\\A')
-      const hasNext: boolean = plus.android.invoke(scanner, 'hasNext')
-      const text: string = hasNext ? plus.android.invoke(scanner, 'next') : ''
-      plus.android.invoke(scanner, 'close')
-      plus.android.invoke(inputStream, 'close')
-
-      uni.hideToast()
-      importing.value = false
-      emit('importText', bookTitle, text)
-    } catch (e: any) {
-      uni.hideToast()
-      importing.value = false
-      uni.showToast({ title: `读取失败: ${e?.message ?? '未知错误'}`, icon: 'none', duration: 3000 })
-    }
+    uni.showToast({ title: `读取失败: ${error?.message ?? '未知错误'}`, icon: 'none', duration: 3000 })
+  } finally {
+    importing.value = false
   }
-
-  // 启动系统文件选择器（SAF），限定 text/plain 类型
-  const intent = new Intent(Intent.ACTION_GET_CONTENT)
-  intent.setType('text/plain')
-  intent.addCategory('android.intent.category.OPENABLE')
-  main.startActivityForResult(intent, 9527)
   // #endif
   // #ifndef APP-PLUS
   uni.showToast({ title: '仅支持 Android App', icon: 'none' })

@@ -1,128 +1,184 @@
 <script setup lang="ts">
 import type { Book } from '../../types/reader'
 
-defineProps<{
+const props = defineProps<{
   book: Book
-  archived?: boolean
 }>()
 
 const emit = defineEmits<{
   open: [bookId: string]
   archive: [bookId: string]
-  restore: [bookId: string]
+  update: [bookId: string]
+  addChapter: [bookId: string]
 }>()
+
+const COVER_PALETTES: [string, string][] = [
+  ['#3a7bd5', '#2451a3'],
+  ['#8e44ad', '#5e2a82'],
+  ['#c0392b', '#8e1a14'],
+  ['#27ae60', '#1a7a42'],
+  ['#e67e22', '#b05a12'],
+  ['#16a085', '#0b6b58'],
+  ['#6c3483', '#3d1a52'],
+  ['#2c3e50', '#162030'],
+]
+
+function getCoverStyle(title: string): Record<string, string> {
+  let hash = 0
+  for (let i = 0; i < title.length; i++) {
+    hash = title.charCodeAt(i) + ((hash << 5) - hash)
+  }
+  const [a, b] = COVER_PALETTES[Math.abs(hash) % COVER_PALETTES.length]
+  return { background: `linear-gradient(160deg, ${a} 0%, ${b} 100%)` }
+}
+
+function getCoverLabel(title: string): string {
+  return title.slice(0, 4)
+}
+
+function formatWordCount(n: number): string {
+  return n >= 10000 ? `${(n / 10000).toFixed(1)}万字` : `${n}字`
+}
+
+function onLongPress(): void {
+  uni.showActionSheet({
+    itemList: ['粘贴追加新章节', '重新导入TXT文件', '从书架下架'],
+    success(res) {
+      if (res.tapIndex === 0) {
+        emit('addChapter', props.book.id)
+      } else if (res.tapIndex === 1) {
+        emit('update', props.book.id)
+      } else if (res.tapIndex === 2) {
+        emit('archive', props.book.id)
+      }
+    },
+  })
+}
 </script>
 
 <template>
-  <view :class="['card', archived ? 'card-archived' : '']">
-    <view class="spine"></view>
-    <view class="body">
-      <view class="head-row">
-        <text class="badge">{{ archived ? '已下架' : '书架藏书' }}</text>
-        <text class="progress-pill">第 {{ book.progress.chapterIndex + 1 }} 章</text>
+  <view class="book-item" @tap="emit('open', book.id)" @longpress="onLongPress">
+    <view class="cover" :style="getCoverStyle(book.title)">
+      <text class="cover-label">{{ getCoverLabel(book.title) }}</text>
+    </view>
+
+    <view class="info">
+      <view class="info-header">
+        <text class="book-title">{{ book.title }}</text>
+        <view class="count-badge">
+          <text class="count-badge-text">{{ book.chapters.length }}</text>
+        </view>
       </view>
-      <text class="title">{{ book.title }}</text>
-      <text class="meta">{{ book.chapters.length }} 章 · {{ book.wordCount }} 字</text>
-      <text class="meta">最近阅读：{{ new Date(book.lastReadAt).toLocaleDateString() }}</text>
-      <view class="action-row">
-        <button v-if="!archived" class="action-button action-open" @tap="emit('open', book.id)">继续阅读</button>
-        <button v-if="!archived" class="action-button action-secondary" @tap="emit('archive', book.id)">下架</button>
-        <button v-else class="action-button action-open" @tap="emit('restore', book.id)">重新上架</button>
+
+      <view class="meta-row">
+        <text class="meta-icon">◉</text>
+        <text class="meta-text">{{ formatWordCount(book.wordCount) }} · {{ book.chapters.length }}章</text>
+      </view>
+
+      <view v-if="book.chapters[book.progress.chapterIndex]" class="meta-row">
+        <text class="meta-icon">⊙</text>
+        <text class="meta-text meta-chapter">第{{ book.progress.chapterIndex + 1 }}章 {{ book.chapters[book.progress.chapterIndex]?.title }}</text>
+      </view>
+
+      <view v-if="book.chapters.length > 0" class="meta-row">
+        <text class="meta-icon">◷</text>
+        <text class="meta-text meta-chapter">{{ book.chapters[book.chapters.length - 1]?.title }}</text>
       </view>
     </view>
   </view>
 </template>
 
 <style scoped lang="scss">
-.card {
+.book-item {
   display: flex;
-  width: 100%;
-  min-height: 184rpx;
-  padding: 0;
-  border-radius: 30rpx;
-  overflow: hidden;
-  background: linear-gradient(145deg, #fff7e6, #efd3a1);
-  box-shadow: 0 18rpx 42rpx rgba(70, 47, 21, 0.12);
-  text-align: left;
+  gap: 24rpx;
+  padding: 28rpx 32rpx;
+  align-items: flex-start;
+  border-bottom: 1rpx solid rgba(255, 255, 255, 0.06);
 }
 
-.card-archived {
-  opacity: 0.8;
-  background: linear-gradient(145deg, #f2eadc, #dfd1b5);
-}
-
-.spine {
-  width: 24rpx;
-  background: linear-gradient(180deg, #9a5b1e, #6f3f12);
-}
-
-.body {
-  flex: 1;
-  padding: 26rpx 28rpx;
-}
-
-.head-row {
+.cover {
+  width: 126rpx;
+  height: 168rpx;
+  border-radius: 12rpx;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: center;
+  box-shadow: 0 6rpx 24rpx rgba(0, 0, 0, 0.5);
+}
+
+.cover-label {
+  color: rgba(255, 255, 255, 0.94);
+  font-size: 24rpx;
+  font-weight: 800;
+  text-align: center;
+  padding: 10rpx;
+  line-height: 1.5;
+  word-break: break-all;
+  width: 100%;
+}
+
+.info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14rpx;
+  padding-top: 4rpx;
+}
+
+.info-header {
+  display: flex;
+  align-items: flex-start;
   gap: 16rpx;
 }
 
-.badge,
-.progress-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 8rpx 16rpx;
-  border-radius: 999rpx;
-  font-size: 20rpx;
-}
-
-.badge {
-  background: rgba(111, 63, 18, 0.09);
-  color: rgba(79, 48, 15, 0.8);
-}
-
-.progress-pill {
-  background: rgba(255, 255, 255, 0.56);
-  color: rgba(79, 48, 15, 0.76);
-}
-
-.title {
-  display: block;
-  margin-top: 16rpx;
+.book-title {
+  flex: 1;
   font-size: 32rpx;
   font-weight: 700;
-  line-height: 1.4;
+  color: #f0f0f5;
+  line-height: 1.45;
 }
 
-.meta {
-  display: block;
-  margin-top: 10rpx;
-  font-size: 24rpx;
-  color: rgba(43, 34, 24, 0.66);
-}
-
-.action-row {
-  display: flex;
-  gap: 12rpx;
-  margin-top: 18rpx;
-}
-
-.action-button {
-  flex: 1;
-  height: 60rpx;
+.count-badge {
+  flex-shrink: 0;
+  padding: 6rpx 18rpx;
   border-radius: 999rpx;
-  font-size: 24rpx;
+  background: rgba(255, 255, 255, 0.08);
+  margin-top: 4rpx;
+}
+
+.count-badge-text {
+  font-size: 22rpx;
+  color: rgba(255, 255, 255, 0.4);
   font-weight: 600;
 }
 
-.action-open {
-  background: linear-gradient(135deg, #cf8b35, #96581a);
-  color: #fff9f0;
+.meta-row {
+  display: flex;
+  align-items: center;
+  gap: 10rpx;
 }
 
-.action-secondary {
-  background: rgba(43, 34, 24, 0.08);
-  color: #3a2810;
+.meta-icon {
+  font-size: 22rpx;
+  color: rgba(255, 255, 255, 0.25);
+  flex-shrink: 0;
+  width: 28rpx;
+  text-align: center;
+}
+
+.meta-text {
+  font-size: 24rpx;
+  color: rgba(255, 255, 255, 0.4);
+  flex: 1;
+}
+
+.meta-chapter {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 </style>
