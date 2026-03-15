@@ -8,7 +8,6 @@ const reader = useReader()
 const catalogVisible = ref(false)
 const menuVisible = ref(false)
 const scrollTop = ref(0)
-const scrollIntoViewTarget = ref('')
 const autoAdvancing = ref(false)
 const appendingNextChapter = ref(false)
 const displayedChapterIndexes = ref<number[]>([])
@@ -73,11 +72,9 @@ watch(
     preloadedNextChapterIndex.value = null
     displayedChapterIndexes.value = [nextIndex]
     scrollTop.value = 0
-    scrollIntoViewTarget.value = 'chapter-top'
     menuVisible.value = false
     autoAdvancing.value = false
     await nextTick()
-    scrollIntoViewTarget.value = ''
   },
   { immediate: true },
 )
@@ -311,7 +308,7 @@ function trimOldChaptersIfNeeded() {
     <scroll-view
       scroll-y
       :scroll-top="scrollTop"
-      :scroll-into-view="scrollIntoViewTarget"
+      :scroll-with-animation="false"
       class="reader-scroll"
       :lower-threshold="400"
       @tap="toggleMenu"
@@ -319,7 +316,6 @@ function trimOldChaptersIfNeeded() {
       @scrolltolower="handleScrollToLower"
     >
       <view :class="['chapter-inner', themeClass]">
-        <view id="chapter-top" class="scroll-anchor"></view>
         <view v-if="displayedChapters.length > 0">
           <view :id="section.anchorId" v-for="section in displayedChapters" :key="section.key" class="chapter-section">
             <text class="chapter-title">{{ section.chapter.title }}</text>
@@ -467,10 +463,6 @@ function trimOldChaptersIfNeeded() {
 .chapter-inner {
   min-height: 100%;
   padding: 80rpx 48rpx 160rpx;
-}
-
-.scroll-anchor {
-  height: 0;
 }
 
 .theme-paper.chapter-inner {
