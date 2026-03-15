@@ -10,12 +10,22 @@ import { AndroidFilePickerError, pickAndroidTextFile } from '../../utils/android
 const library = useLibrary()
 const reader = useReader()
 const showImport = ref(false)
+const errorMessage = ref<string>('')
 const visibleBooks = computed(() => library.books.value)
 
 function handleImportText(title: string, content: string) {
-  const result = library.importBookFromText(title, content)
-  uni.showToast({ title: result.ok ? '已导入书架' : result.message, icon: result.ok ? 'success' : 'none' })
-  if (result.ok) showImport.value = false
+  try {
+    const result = library.importBookFromText(title, content)
+    if (result.ok) {
+      uni.showToast({ title: '已导入书架', icon: 'success' })
+      showImport.value = false
+      errorMessage.value = ''
+    } else {
+      errorMessage.value = result.message
+    }
+  } catch (error: any) {
+    errorMessage.value = `导入失败: ${error?.message ?? '未知错误'}`
+  }
 }
 
 function handleImportSample() {
@@ -55,16 +65,22 @@ function handleAppendContent(content: string) {
 async function handleUpdateBook(bookId: string) {
   // #ifdef APP-PLUS
   pendingUpdateBookId.value = bookId
+  errorMessage.value = ''
 
-  uni.showToast({ title: '读取中...', icon: 'loading', duration: 10000, mask: true })
+  uni.showToast({ title: '读取中...', icon: 'loading', duration: 30000, mask: true })
 
   try {
     const result = await pickAndroidTextFile(9528)
     uni.hideToast()
 
+    if (!result.content || !result.content.trim()) {
+      throw new Error('文件内容为空')
+    }
+
     if (pendingUpdateBookId.value) {
       library.updateBookContent(pendingUpdateBookId.value, result.content)
       uni.showToast({ title: '书籍内容已更新', icon: 'success' })
+      errorMessage.value = ''
     }
   } catch (error: any) {
     uni.hideToast()
@@ -74,7 +90,7 @@ async function handleUpdateBook(bookId: string) {
       return
     }
 
-    uni.showToast({ title: `更新失败: ${error?.message ?? '未知错误'}`, icon: 'none', duration: 3000 })
+    errorMessage.value = `更新失败: ${error?.message ?? '未知错误'}`
   } finally {
     pendingUpdateBookId.value = null
   }
@@ -86,7 +102,12 @@ async function handleUpdateBook(bookId: string) {
 
 function updatePattern(pattern: string) {
   const result = library.updateChapterPattern(pattern)
-  uni.showToast({ title: result.message, icon: result.ok ? 'success' : 'none' })
+  if (result.ok) {
+    uni.showToast({ title: result.message, icon: 'success' })
+    errorMessage.value = ''
+  } else {
+    errorMessage.value = result.message
+  }
 }
 </script>
 
@@ -99,6 +120,18 @@ function updatePattern(pattern: string) {
         <button class="btn-ghost" @tap="handleImportSample">示例</button>
         <button class="btn-primary" @tap="showImport = !showImport">+ 导入</button>
       </view>
+    </view>
+
+    <!-- 错误提示 -->
+    <view v-if="errorMessage" class="error-banner">
+      <view class="error-content">
+        <text class="error-icon">⚠️</text>
+        <view class="error-text-wrap">
+          <text class="error-title">出错了</text>
+          <text class="error-message">{{ errorMessage }}</text>
+        </view>
+      </view>
+      <button class="error-close" @tap="errorMessage = ''">✕</button>
     </view>
 
     <!-- 导入面板 -->
@@ -167,6 +200,62 @@ function updatePattern(pattern: string) {
   display: flex;
   gap: 16rpx;
   align-items: center;
+}
+
+/* 错误提示 */
+.error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16rpx 20rpx;
+  margin: 8rpx 16rpx 0;
+  border-radius: 16rpx;
+  background: linear-gradient(135deg, rgba(229, 80, 85, 0.15), rgba(229, 80, 85, 0.04));
+  border-left: 4rpx solid #e55055;
+  flex-shrink: 0;
+}
+
+.error-content {
+  display: flex;
+  gap: 12rpx;
+  align-items: flex-start;
+  flex: 1;
+}
+
+.error-icon {
+  font-size: 28rpx;
+  flex-shrink: 0;
+  line-height: 1.4;
+}
+
+.error-text-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4rpx;
+  flex: 1;
+}
+
+.error-title {
+  font-size: 26rpx;
+  font-weight: 600;
+  color: #e55055;
+}
+
+.error-message {
+  font-size: 24rpx;
+  color: rgba(229, 80, 85, 0.85);
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.error-close {
+  background: none;
+  border: none;
+  padding: 8rpx;
+  color: rgba(229, 80, 85, 0.6);
+  font-size: 28rpx;
+  flex-shrink: 0;
+  margin-left: 8rpx;
 }
 
 .btn-primary,

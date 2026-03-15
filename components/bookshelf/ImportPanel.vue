@@ -29,11 +29,16 @@ function submitPattern() {
 async function pickAndImport() {
   // #ifdef APP-PLUS
   importing.value = true
-  uni.showToast({ title: '读取中...', icon: 'loading', duration: 10000, mask: true })
+  uni.showToast({ title: '读取中...', icon: 'loading', duration: 30000, mask: true })
 
   try {
     const result = await pickAndroidTextFile(9527)
     uni.hideToast()
+    
+    if (!result.content || !result.content.trim()) {
+      throw new Error('文件内容为空')
+    }
+    
     emit('importText', result.title, result.content)
   } catch (error: any) {
     uni.hideToast()

@@ -408,9 +408,15 @@ function persistState() {
     ...book,
     chapters: book.chapters.map(({ content: _c, ...rest }) => rest),
   }))
-  uni.setStorageSync(STORAGE_KEY, {
-    books: booksToStore,
-    activeBookId: state.activeBookId,
-    preferences: state.preferences,
-  })
+  
+  try {
+    uni.setStorageSync(STORAGE_KEY, {
+      books: booksToStore,
+      activeBookId: state.activeBookId,
+      preferences: state.preferences,
+    })
+  } catch (error: any) {
+    console.error('[T-Reader] Storage persist failed:', error?.message ?? error)
+    throw new Error(`存储失败: ${error?.message ?? '未知错误'}`)
+  }
 }

@@ -99,17 +99,34 @@ function readDisplayName(main: any, uri: any) {
 
 function readTextContent(main: any, uri: any) {
   const android = plus.android as any
-  const resolver = android.invoke(main, 'getContentResolver')
-  const inputStream = android.invoke(resolver, 'openInputStream', uri)
-  const scanner = android.newObject('java.util.Scanner', inputStream, 'UTF-8')
+  let resolver: any
+  let inputStream: any
+  let scanner: any
 
   try {
+    resolver = android.invoke(main, 'getContentResolver')
+    if (!resolver) throw new Error('Failed to get ContentResolver')
+    
+    inputStream = android.invoke(resolver, 'openInputStream', uri)
+    if (!inputStream) throw new Error('Failed to open input stream')
+    
+    scanner = android.newObject('java.util.Scanner', inputStream, 'UTF-8')
+    if (!scanner) throw new Error('Failed to create Scanner')
+
     android.invoke(scanner, 'useDelimiter', '\\A')
     const hasNext: boolean = android.invoke(scanner, 'hasNext')
-    return hasNext ? android.invoke(scanner, 'next') : ''
+    const content = hasNext ? android.invoke(scanner, 'next') : ''
+    
+    return content || ''
+  } catch (error: any) {
+    throw new Error(`读取文件内容失败: ${error?.message ?? '未知错误'}`)
   } finally {
-    android.invoke(scanner, 'close')
-    android.invoke(inputStream, 'close')
+    try {
+      if (scanner) android.invoke(scanner, 'close')
+    } catch (_) {}
+    try {
+      if (inputStream) android.invoke(inputStream, 'close')
+    } catch (_) {}
   }
 }
 
@@ -126,33 +143,39 @@ export function pickAndroidTextFile(requestCode: number): Promise<PickedTextFile
   }
 
   return new Promise((resolve, reject) => {
+    const android = plus.android as any
+
     handlers.set(requestCode, (resultCode, data) => {
-      if (resultCode !== ACTIVITY_RESULT_OK || !data) {
-        reject(new AndroidFilePickerError('cancelled', '已取消选择文件'))
-        return
-      }
-
-      const uri = data.getData()
-      if (!uri) {
-        reject(new AndroidFilePickerError('cancelled', '未选择文件'))
-        return
-      }
-
       try {
+        if (resultCode !== ACTIVITY_RESULT_OK || !data) {
+          reject(new AndroidFilePickerError('cancelled', '已取消选择文件'))
+          return
+        }
+
+        const uri = android.invoke(data, 'getData')
+        if (!uri) {
+          reject(new AndroidFilePickerError('cancelled', '未选择文件'))
+          return
+        }
+
         resolve({
           title: readDisplayName(main, uri),
           content: readTextContent(main, uri),
         })
-      } catch (error) {
-        reject(error)
+      } catch (error: any) {
+        reject(new Error(`处理文件选择结果失败: ${error?.message ?? '未知错误'}`))
       }
     })
 
-    const android = plus.android as any
-    const intent = android.newObject('android.content.Intent', 'android.intent.action.GET_CONTENT')
-    android.invoke(intent, 'setType', 'text/plain')
-    android.invoke(intent, 'addCategory', 'android.intent.category.OPENABLE')
-    main.startActivityForResult(intent, requestCode)
+    try {
+      const intent = android.newObject('android.content.Intent', 'android.intent.action.GET_CONTENT')
+      android.invoke(intent, 'setType', 'text/plain')
+      android.invoke(intent, 'addCategory', 'android.intent.category.OPENABLE')
+      main.startActivityForResult(intent, requestCode)
+    } catch (error: any) {
+      handlers.delete(requestCode)
+      reject(new Error(`启动文件选择器失败: ${error?.message ?? '未知错误'}`))
+    }
   })
   // #endif
 }
